@@ -2,7 +2,8 @@
 
 // Browser wiring for episode setup (#1), social context (#34), audio polish (#15),
 // preset style (#4), canvas editor (#11), visual moments (#19), social context (#34),
-// publish review (#37), guided workspace (#40), and export (#30).
+// publish review (#37), guided workspace (#40), export (#30), show library (#47),
+// show brand kits (#52), show identity episode start (#57), and publish package (#60).
 (function () {
   const ES = window.PdcEpisodeSetup;
   const STY = window.PdcEpisodeStyle;
@@ -12,9 +13,14 @@
   const TM = window.PdcShowTemplates;
   const VM = window.PdcVisualMoments;
   const SC = window.PdcSocialContext;
+  const TC = window.PdcTranscriptCorrections;
   const EXP = window.PdcEpisodeExport;
   const PR = window.PdcPublishReview;
   const WS = window.PdcEpisodeWorkspace;
+  const LIB = window.PdcShowLibrary;
+  const BK = window.PdcShowBrandKit;
+  const SI = window.PdcShowIdentity;
+  const PP = window.PdcPublishPackage;
   const root = document.getElementById("app");
   const stepPill = document.querySelector(".step-pill");
   if (!ES || !root) {
@@ -41,11 +47,47 @@
   let momentsBoard = null;
   let selectedMomentId = null;
   let exportJob = null;
+  let publishPackage = null;
   const MOMENTS_STORAGE_KEY = "pdc-visual-moments";
   let contextReview = null;
   let contextApproved = false;
+  let transcriptReview = null;
+  let transcriptReviewApproved = false;
   let publishReview = null;
   let publishReviewApproved = false;
+  const LIB_STORAGE_KEY = "pdc-show-library";
+  let showLibrary = { shows: [] };
+  let activeShowId = null;
+  let activeBrandKit = null;
+  let startingFromShowIdentity = false;
+  let showIdentitySummary = null;
+
+  function getActiveBrandKit() {
+    if (activeBrandKit) {
+      return activeBrandKit;
+    }
+    if (activeShowId && LIB) {
+      const show = LIB.getShow(showLibrary, activeShowId);
+      return show && show.brandKit ? show.brandKit : null;
+    }
+    return null;
+  }
+
+  function brandKitSummary() {
+    const kit = getActiveBrandKit();
+    return BK && kit ? BK.summarizeBrandKit(kit) : null;
+  }
+
+  function brandedAppliedStyle(summary) {
+    if (!appliedStyle || !STY) {
+      return appliedStyle;
+    }
+    const kit = getActiveBrandKit();
+    if (!kit || !BK) {
+      return appliedStyle;
+    }
+    return BK.applyToStyleSummary(appliedStyle, kit);
+  }
 
   function safeLoadMoments() {
     try {
@@ -90,6 +132,25 @@
     }
     try {
       localStorage.setItem(TPL_STORAGE_KEY, TM.serializeStore(templateStore));
+    } catch (err) {
+      /* ignore quota errors */
+    }
+  }
+
+  function safeLoadShowLibrary() {
+    try {
+      return typeof localStorage !== "undefined" ? localStorage.getItem(LIB_STORAGE_KEY) : null;
+    } catch (err) {
+      return null;
+    }
+  }
+
+  function persistShowLibrary() {
+    if (!LIB || typeof localStorage === "undefined") {
+      return;
+    }
+    try {
+      localStorage.setItem(LIB_STORAGE_KEY, LIB.serializeLibrary(showLibrary));
     } catch (err) {
       /* ignore quota errors */
     }
@@ -187,6 +248,460 @@
     return free || `Guest ${state.speakers.length}`;
   }
 
+  // ---- Show library view -----------------------------------------------------
+
+  function renderShowLibrary() {
+    if (!LIB) {
+      renderSetup();
+      return;
+    }
+    root.innerHTML = "";
+    setStep("Show Library");
+
+    const shows = LIB.listShows(showLibrary);
+    const summary = LIB.summarizeLibrary(showLibrary);
+
+    const header = el(
+      "div",
+      { class: "workspace-header" },
+      el("h1", {}, "Show Library"),
+      el("p", { class: "hint" }, summary.libraryLine),
+    );
+
+    const newShowBtn = el("button", { class: "btn-primary", type: "button" }, "+ New show");
+    newShowBtn.addEventListener("click", () => renderNewShowForm());
+
+    const blankEpisodeBtn = el("button", { class: "btn-secondary", type: "button" }, "Start blank episode");
+    blankEpisodeBtn.addEventListener("click", () => startBlankEpisode());
+
+    const actions = el("div", { class: "workspace-actions" }, newShowBtn, blankEpisodeBtn);
+
+    const listEl = el("div", { class: "show-library-list" });
+
+    if (!shows.length) {
+      listEl.appendChild(
+        el(
+          "div",
+          { class: "show-library-empty" },
+          el("p", {}, "No shows yet. Create a show to organize your episodes and reuse templates."),
+        ),
+      );
+    } else {
+      shows.forEach((show) => {
+        const meta = [];
+        if (show.templateName) meta.push(show.templateName);
+        if (show.presetName) meta.push(show.presetName);
+        if (show.brandKit && BK) {
+          const brandLine = BK.summarizeBrandKit(show.brandKit).identityLine;
+          if (brandLine && brandLine !== "No brand kit configured") {
+            meta.push(brandLine);
+          }
+        }
+        const metaText = meta.length ? meta.join(" · ") : "No template saved";
+
+        const epCount = el("span", { class: "show-ep-count" }, `${show.episodeCount} episode${show.episodeCount === 1 ? "" : "s"}`);
+        const latest = show.latestEpisode
+          ? el("span", { class: "show-latest" }, `Latest: ${show.latestEpisode.name} — ${LIB.episodeStatusLabel(show.latestEpisode.status)}`)
+          : null;
+
+        const openBtn = el("button", { class: "btn-secondary btn-sm", type: "button" }, "Open");
+        openBtn.addEventListener("click", () => {
+          activeShowId = show.id;
+          renderShowDetail(show.id);
+        });
+
+        const newEpBtn = el("button", { class: "btn-primary btn-sm", type: "button" }, "New episode →");
+        newEpBtn.addEventListener("click", () => {
+          activeShowId = show.id;
+          startEpisodeFromShow(show.id);
+        });
+
+        const card = el(
+          "div",
+          { class: "show-library-card" },
+          el(
+            "div",
+            { class: "show-library-card-main" },
+            el("h2", { class: "show-library-card-name" }, show.name),
+            el("p", { class: "show-library-card-meta" }, metaText),
+            el("div", { class: "show-library-card-stats" }, epCount, latest),
+          ),
+          el("div", { class: "show-library-card-actions" }, openBtn, newEpBtn),
+        );
+        listEl.appendChild(card);
+      });
+    }
+
+    const view = el("div", { class: "workspace-root" }, header, actions, listEl);
+    root.appendChild(view);
+  }
+
+  function renderNewShowForm(prefillName, errorMsg) {
+    root.innerHTML = "";
+    setStep("Show Library · New Show");
+
+    const saved = TM ? TM.listTemplates(templateStore) : [];
+
+    const nameInput = el("input", { id: "f-show-name", type: "text", value: prefillName || "", placeholder: "e.g. Founders Unfiltered" });
+
+    let selectedTemplateId = "";
+    let selectedPresetName = "";
+    const tplOptions = [el("option", { value: "" }, "No template")].concat(
+      saved.map((t) => el("option", { value: t.id }, t.name)),
+    );
+    const tplSelect = el("select", { id: "f-show-template" }, ...tplOptions);
+    tplSelect.addEventListener("change", () => {
+      selectedTemplateId = tplSelect.value;
+      const tpl = saved.find((t) => t.id === selectedTemplateId);
+      selectedPresetName = tpl && tpl.presetName ? tpl.presetName : "";
+    });
+
+    if (errorMsg) {
+      root.appendChild(el("div", { class: "banner", role: "alert" }, errorMsg));
+    }
+
+    const form = el(
+      "div",
+      { class: "card" },
+      el("h2", {}, "Create new show"),
+      el(
+        "div",
+        { class: "field" },
+        el("label", { for: "f-show-name" }, "Show name"),
+        nameInput,
+      ),
+      el(
+        "div",
+        { class: "field" },
+        el("label", { for: "f-show-template" }, "Start from template (optional)"),
+        tplSelect,
+      ),
+    );
+
+    const cancelBtn = el("button", { class: "btn-secondary", type: "button" }, "Cancel");
+    cancelBtn.addEventListener("click", () => renderShowLibrary());
+
+    const saveBtn = el("button", { class: "btn-primary", type: "button" }, "Create show");
+    saveBtn.addEventListener("click", () => {
+      const name = nameInput.value;
+      const check = LIB.validateShowName(showLibrary, name);
+      if (!check.ok) {
+        renderNewShowForm(name, check.error);
+        return;
+      }
+      const tpl = saved.find((t) => t.id === selectedTemplateId);
+      const show = LIB.createShow(check.name, {
+        templateId: selectedTemplateId,
+        templateName: tpl ? tpl.name : "",
+        presetName: selectedPresetName,
+      });
+      showLibrary = LIB.addShow(showLibrary, show);
+      persistShowLibrary();
+      activeShowId = show.id;
+      renderShowDetail(show.id);
+    });
+
+    const footer = el("div", { class: "workspace-actions" }, cancelBtn, saveBtn);
+    root.appendChild(el("div", { class: "workspace-root" }, form, footer));
+  }
+
+  function renderShowDetail(showId) {
+    const show = LIB.getShow(showLibrary, showId);
+    if (!show) {
+      renderShowLibrary();
+      return;
+    }
+    root.innerHTML = "";
+    setStep(`Show Library · ${show.name}`);
+
+    const episodes = LIB.listEpisodes(showLibrary, showId);
+    const metaParts = [];
+    if (show.templateName) metaParts.push(`Template: ${show.templateName}`);
+    if (show.presetName) metaParts.push(`Style: ${show.presetName}`);
+
+    const backBtn = el("button", { class: "btn-secondary btn-sm", type: "button" }, "← Library");
+    backBtn.addEventListener("click", () => renderShowLibrary());
+
+    const newEpBtn = el("button", { class: "btn-primary btn-sm", type: "button" }, "New episode →");
+    newEpBtn.addEventListener("click", () => startEpisodeFromShow(showId));
+
+    const header = el(
+      "div",
+      { class: "workspace-header" },
+      el("div", { class: "workspace-header-row" }, backBtn, newEpBtn),
+      el("h1", {}, show.name),
+      metaParts.length ? el("p", { class: "hint" }, metaParts.join(" · ")) : null,
+    );
+
+    const epListEl = el("div", { class: "show-episode-list" });
+    if (!episodes.length) {
+      epListEl.appendChild(el("p", { class: "hint" }, "No episodes yet. Start a new episode from this show."));
+    } else {
+      episodes.forEach((ep) => {
+        const statusLabel = LIB.episodeStatusLabel(ep.status);
+        const statusClass = `ep-status ep-status--${ep.status}`;
+        const epCard = el(
+          "div",
+          { class: "show-episode-card" },
+          el("span", { class: "show-episode-name" }, ep.name),
+          el("span", { class: statusClass }, statusLabel),
+          ep.downloadName ? el("span", { class: "show-episode-download" }, ep.downloadName) : null,
+        );
+        epListEl.appendChild(epCard);
+      });
+    }
+
+    const view = el("div", { class: "workspace-root" }, header, el("div", { class: "card" }, el("h2", {}, "Episodes"), epListEl));
+
+    const kit = show.brandKit;
+    const kitSummary = BK && kit ? BK.summarizeBrandKit(kit) : null;
+    const brandCard = el("section", { class: "card brand-kit-card" }, el("h2", {}, "Brand kit"));
+    if (kitSummary && kitSummary.identityLine !== "No brand kit configured") {
+      brandCard.appendChild(el("p", { class: "brand-kit-line" }, kitSummary.identityLine));
+      if (kitSummary.colorSummary) {
+        brandCard.appendChild(el("p", { class: "hint" }, `Colors: ${kitSummary.colorSummary}`));
+      }
+      if (kitSummary.overlayCount) {
+        brandCard.appendChild(el("p", { class: "hint" }, `${kitSummary.overlayCount} overlay asset${kitSummary.overlayCount === 1 ? "" : "s"}`));
+      }
+    } else {
+      brandCard.appendChild(el("p", { class: "hint" }, "Define logo, colors, type, captions, and overlay assets so every episode feels on-brand."));
+    }
+    const editBrandBtn = el("button", { class: "btn-secondary btn-sm", type: "button" }, kit ? "Edit brand kit" : "Create brand kit");
+    editBrandBtn.addEventListener("click", () => renderBrandKitEditor(showId));
+    brandCard.appendChild(el("div", { class: "brand-kit-actions" }, editBrandBtn));
+    view.insertBefore(brandCard, view.lastChild);
+
+    root.appendChild(view);
+  }
+
+  function renderBrandKitEditor(showId) {
+    if (!BK || !LIB) {
+      renderShowDetail(showId);
+      return;
+    }
+    const show = LIB.getShow(showLibrary, showId);
+    if (!show) {
+      renderShowLibrary();
+      return;
+    }
+    activeShowId = showId;
+    let kit = show.brandKit || BK.createBrandKit(showId);
+    root.innerHTML = "";
+    setStep(`Show Library · ${show.name} · Brand kit`);
+
+    const backBtn = el("button", { class: "btn-secondary btn-sm", type: "button" }, "← Back to show");
+    backBtn.addEventListener("click", () => renderShowDetail(showId));
+
+    const view = el("div", { class: "workspace-root brand-kit-editor" });
+    view.appendChild(
+      el(
+        "div",
+        { class: "workspace-header" },
+        el("div", { class: "workspace-header-row" }, backBtn),
+        el("h1", {}, "Brand kit"),
+        el("p", { class: "hint" }, `Reusable identity for ${show.name} — logo, colors, type, captions, and overlay assets.`),
+      ),
+    );
+
+    const form = el("form", { class: "card", novalidate: true });
+    const logoInput = el("input", { id: "brand-logo", type: "text", value: kit.logoLabel || "", placeholder: "e.g. Founders wordmark" });
+    form.appendChild(field("Logo label", logoInput, null, "Name the logo asset creators should expect on episodes."));
+
+    const colorGrid = el("div", { class: "brand-color-grid" });
+    ["primary", "secondary", "background", "accent", "text"].forEach((key) => {
+      const input = el("input", {
+        id: `brand-color-${key}`,
+        type: "text",
+        value: kit.colors[key] || "",
+        placeholder: "#000000",
+      });
+      colorGrid.appendChild(field(key.charAt(0).toUpperCase() + key.slice(1), input));
+    });
+    form.appendChild(el("div", { class: "field" }, el("label", {}, "Brand colors"), colorGrid));
+
+    const typeSelect = el("select", { id: "brand-type-style" });
+    BK.TYPE_STYLES.forEach((item) => {
+      typeSelect.appendChild(el("option", { value: item.id, selected: kit.typeStyle === item.id ? true : null }, item.label));
+    });
+    form.appendChild(field("Type style", typeSelect));
+
+    const captionSelect = el("select", { id: "brand-caption-style" });
+    BK.CAPTION_STYLES.forEach((item) => {
+      captionSelect.appendChild(el("option", { value: item.id, selected: kit.captionStyle === item.id ? true : null }, item.label));
+    });
+    form.appendChild(field("Caption style", captionSelect));
+
+    const overlayList = el("div", { class: "brand-overlay-list" });
+    function renderOverlayList() {
+      overlayList.innerHTML = "";
+      (kit.overlayAssets || []).forEach((asset) => {
+        const row = el(
+          "div",
+          { class: "brand-overlay-row" },
+          el("span", {}, `${asset.name} · ${asset.kindLabel || asset.kind}`),
+        );
+        const removeBtn = el("button", { type: "button", class: "link-button" }, "Remove");
+        removeBtn.addEventListener("click", () => {
+          kit = BK.removeOverlayAsset(kit, asset.id);
+          renderOverlayList();
+        });
+        row.appendChild(removeBtn);
+        overlayList.appendChild(row);
+      });
+    }
+    renderOverlayList();
+
+    const overlayName = el("input", { id: "brand-overlay-name", type: "text", placeholder: "Asset name" });
+    const overlayKind = el("select", { id: "brand-overlay-kind" });
+    BK.OVERLAY_KINDS.forEach((item) => {
+      overlayKind.appendChild(el("option", { value: item.id }, item.label));
+    });
+    const addOverlayBtn = el("button", { type: "button", class: "ghost" }, "+ Add overlay asset");
+    addOverlayBtn.addEventListener("click", () => {
+      kit = BK.addOverlayAsset(kit, overlayName.value, overlayKind.value);
+      overlayName.value = "";
+      renderOverlayList();
+    });
+    form.appendChild(field("Overlay assets", overlayList));
+    form.appendChild(el("div", { class: "brand-overlay-add" }, overlayName, overlayKind, addOverlayBtn));
+
+    const previewCard = el("section", { class: "card brand-kit-preview-card" }, el("h3", {}, "Preview"));
+    const preset = STY ? STY.getPreset("studio-spotlight") : {};
+    const previewTheme = BK.getPreviewTheme(preset, kit);
+    const swatch = el("div", { class: "brand-kit-swatch" });
+    swatch.style.background = previewTheme.background;
+    swatch.style.color = previewTheme.textColor;
+    swatch.style.borderColor = previewTheme.accent;
+    swatch.appendChild(el("span", { class: "brand-kit-swatch-logo" }, previewTheme.logoLabel || "Logo"));
+    swatch.appendChild(el("span", { class: "brand-kit-swatch-caption", style: `background:${previewTheme.accent}` }, previewTheme.captionStyle));
+    swatch.appendChild(el("span", { class: "brand-kit-swatch-type" }, previewTheme.typeStyleLabel));
+    previewCard.appendChild(swatch);
+    form.appendChild(previewCard);
+
+    const error = el("p", { class: "field-error", role: "alert", hidden: true });
+    form.appendChild(error);
+
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      kit = BK.updateBrandKit(kit, {
+        logoLabel: logoInput.value,
+        typeStyle: typeSelect.value,
+        captionStyle: captionSelect.value,
+        colors: {
+          primary: document.getElementById("brand-color-primary").value,
+          secondary: document.getElementById("brand-color-secondary").value,
+          background: document.getElementById("brand-color-background").value,
+          accent: document.getElementById("brand-color-accent").value,
+          text: document.getElementById("brand-color-text").value,
+        },
+      });
+      const check = BK.validateBrandKit(kit);
+      if (!check.ok) {
+        error.hidden = false;
+        error.textContent = check.error;
+        return;
+      }
+      showLibrary = LIB.updateShow(showLibrary, showId, { brandKit: kit });
+      persistShowLibrary();
+      activeBrandKit = kit;
+      renderShowDetail(showId);
+    });
+
+    form.appendChild(
+      el("div", { class: "actions" }, el("button", { type: "submit", class: "primary" }, "Save brand kit")),
+    );
+    view.appendChild(form);
+    root.appendChild(view);
+  }
+
+  function renderShowIdentityBanner() {
+    if (!startingFromShowIdentity || !showIdentitySummary) {
+      return null;
+    }
+    return el(
+      "section",
+      { class: "card show-identity-banner" },
+      el("h3", {}, showIdentitySummary.headline),
+      el("p", { class: "hint" }, showIdentitySummary.identityLine),
+      el("p", { class: "hint show-identity-note" }, "Everything below is prefilled from this show — edit any step as needed."),
+    );
+  }
+
+  function resetEpisodeSession() {
+    state = ES.createDraft();
+    errors = {};
+    showErrors = false;
+    styleSelection = STY ? STY.createSelection() : null;
+    appliedStyle = null;
+    layoutCustomized = false;
+    audioPolish = null;
+    appliedAudioPolish = null;
+    activeTemplateId = null;
+    canvasDoc = null;
+    canvasLayerCounter = 20;
+    workspaceSummaryCache = null;
+    momentsBoard = null;
+    selectedMomentId = null;
+    exportJob = null;
+    publishPackage = null;
+    contextReview = null;
+    contextApproved = false;
+    publishReview = null;
+    publishReviewApproved = false;
+    startingFromShowIdentity = false;
+    showIdentitySummary = null;
+  }
+
+  function applyEpisodeStart(start) {
+    resetEpisodeSession();
+    if (!start) {
+      return;
+    }
+    activeShowId = start.showId || null;
+    activeBrandKit = start.brandKit || null;
+    startingFromShowIdentity = Boolean(start.fromShowIdentity);
+    showIdentitySummary = start.identity || null;
+    state = start.setupDraft || ES.createDraft();
+    styleSelection = start.styleSelection || (STY ? STY.createSelection() : null);
+    appliedStyle = start.appliedStyle || null;
+    activeTemplateId = start.templateId || null;
+    canvasDoc = start.canvasDoc || null;
+    layoutCustomized = Boolean(styleSelection && styleSelection.layout && styleSelection.layout !== "auto");
+  }
+
+  function startBlankEpisode() {
+    activeShowId = null;
+    applyEpisodeStart(SI ? SI.buildBlankEpisodeStart() : null);
+    renderSetup();
+  }
+
+  function startEpisodeFromShow(showId) {
+    if (!LIB || !SI) {
+      startBlankEpisode();
+      return;
+    }
+    const show = LIB.getShow(showLibrary, showId);
+    if (!show) {
+      renderShowLibrary();
+      return;
+    }
+    const start = SI.buildEpisodeStart(show, templateStore);
+    applyEpisodeStart(start);
+
+    const episode = LIB.createEpisode(showId, state.episodeName, {
+      templateId: start.templateId,
+      templateName: start.templateName,
+      presetName: start.appliedStyle ? start.appliedStyle.presetName : show.presetName,
+      speakerRoles: state.speakers.map((speaker) => speaker.role),
+      status: LIB.EPISODE_STATUS.DRAFT,
+    });
+    showLibrary = LIB.addEpisode(showLibrary, showId, episode);
+    persistShowLibrary();
+
+    renderSetup();
+  }
+
   // ---- Setup view -------------------------------------------------------------
 
   function renderSetup() {
@@ -199,6 +714,11 @@
       event.preventDefault();
       onContinue();
     });
+
+    const identityBanner = renderShowIdentityBanner();
+    if (identityBanner) {
+      form.appendChild(identityBanner);
+    }
 
     if (showErrors && errors && Object.keys(errors).length) {
       form.appendChild(
@@ -485,6 +1005,7 @@
       hasCanvas: Boolean(canvasDoc),
       momentsBoard: momentsBoard,
       captionCount: PR ? PR.countVisibleCaptions(momentsBoard) : 0,
+      transcriptReviewApproved: transcriptReviewApproved,
     });
   }
 
@@ -510,14 +1031,18 @@
     const exportCtx = buildExportContext(summary);
     refreshPublishReview(summary);
     const exportReady = EXP ? EXP.validateReadiness(exportCtx).ok : false;
+    const packageReady = !!(publishPackage && publishPackage.title && publishPackage.description);
+    const transcriptReady = !!(transcriptReview && transcriptReview.approved);
     return {
       appliedStyle: exportCtx.appliedStyle,
       audioPolish: exportCtx.audioPolish,
       templateName: exportCtx.templateName,
       momentsSummary: exportCtx.momentsSummary,
       contextApproved: contextApproved,
+      transcriptReviewApproved: transcriptReady,
       exportReady: exportReady,
       publishReviewApproved: publishReviewApproved,
+      publishPackageReady: packageReady,
       exportStatus: exportJob ? exportJob.status : "draft",
       exportDownloadName: exportJob && exportJob.downloadName ? exportJob.downloadName : "",
     };
@@ -558,6 +1083,14 @@
       renderPublishReview(summary);
       return;
     }
+    if (target === "transcript") {
+      renderTranscriptReview(summary);
+      return;
+    }
+    if (target === "package") {
+      renderPublishPackage(summary);
+      return;
+    }
     if (target === "export") {
       renderExport(summary);
       return;
@@ -568,6 +1101,13 @@
   function navigateReviewFix(target, summary) {
     if (target === "setup") {
       renderSetup();
+      return;
+    }
+    if (target === "transcript") {
+      if (!transcriptReview) {
+        transcriptReview = TC.createReview(summary, momentsBoard);
+      }
+      renderTranscriptReview(summary);
       return;
     }
     if (target === "context") {
@@ -600,15 +1140,55 @@
   }
 
   function applyContextEffects() {
-    if (!SC || !contextReview || !contextReview.approved) {
+    if (SC && contextReview && contextReview.approved) {
+      if (momentsBoard) {
+        momentsBoard = SC.applyReviewToMoments(momentsBoard, contextReview);
+      }
+      if (canvasDoc) {
+        canvasDoc = SC.applyReviewToCanvas(canvasDoc, contextReview);
+      }
+    }
+    if (TC && transcriptReview && transcriptReview.approved) {
+      momentsBoard = TC.applyReviewToMoments(momentsBoard, transcriptReview);
+      momentsBoard = TC.applyReviewToTranscript(momentsBoard, transcriptReview);
+    }
+    if (publishPackage && TC && transcriptReview && transcriptReview.approved) {
+      publishPackage = TC.applyReviewToPackage(transcriptReview, publishPackage);
+    }
+  }
+
+  function applyTranscriptEffects() {
+    if (!TC || !transcriptReview || !transcriptReview.approved) {
       return;
     }
     if (momentsBoard) {
-      momentsBoard = SC.applyReviewToMoments(momentsBoard, contextReview);
+      momentsBoard = TC.applyReviewToTranscript(momentsBoard, transcriptReview);
+      momentsBoard = TC.applyReviewToMoments(momentsBoard, transcriptReview);
     }
-    if (canvasDoc) {
-      canvasDoc = SC.applyReviewToCanvas(canvasDoc, contextReview);
+    if (publishPackage) {
+      publishPackage = TC.applyReviewToPackage(transcriptReview, publishPackage);
     }
+  }
+
+  function buildPublishPackageContext(summary) {
+    const show = activeShowId && LIB ? LIB.getShow(showLibrary, activeShowId) : null;
+    return {
+      showName: show ? show.name : summary.episodeName,
+      momentsBoard: momentsBoard,
+      brandKit: getActiveBrandKit(),
+      brandKitSummary: brandKitSummary(),
+      appliedStyle: brandedAppliedStyle(summary),
+    };
+  }
+
+  function ensurePublishPackage(summary) {
+    if (!PP) {
+      return null;
+    }
+    if (!publishPackage) {
+      publishPackage = PP.createPackage(summary, buildPublishPackageContext(summary));
+    }
+    return publishPackage;
   }
 
   function buildExportContext(summary) {
@@ -619,16 +1199,34 @@
     if (VM && momentsBoard) {
       momentsSummary = VM.summarizeBoard(momentsBoard);
     }
+    const transcriptSummary = TC && transcriptReview && transcriptReview.approved
+      ? TC.summarizeReview(transcriptReview)
+      : null;
     const contextSummary = SC && contextReview && contextReview.approved
       ? SC.summarizeReview(contextReview)
       : null;
     return {
       audioPolish: appliedAudioPolish,
-      appliedStyle: appliedStyle,
+      appliedStyle: brandedAppliedStyle(summary),
+      publishPackage: publishPackage,
+      transcriptReview: transcriptReview && transcriptReview.approved ? transcriptReview : null,
+      transcriptSummary: transcriptSummary,
       templateName: templateName || "",
       momentsSummary: momentsSummary,
       contextSummary: contextSummary,
+      brandKitSummary: brandKitSummary(),
+      publishPackageSummary: publishPackage && PP ? PP.summarizePackage(publishPackage) : null,
     };
+  }
+
+  function buildPackageContext(summary) {
+    const next = buildExportContext(summary);
+    if (TC && next.transcriptReview && publishPackage) {
+      publishPackage = TC.applyReviewToPackage(next.transcriptReview, publishPackage);
+    }
+    return Object.assign({}, next, {
+      publishPackage: publishPackage,
+    });
   }
 
   function renderWorkspace(summary) {
@@ -637,6 +1235,10 @@
     setStep("Episode workspace · Import to publish");
 
     const view = el("div", { class: "workspace guided-workspace" });
+    const identityBanner = renderShowIdentityBanner();
+    if (identityBanner) {
+      view.appendChild(identityBanner);
+    }
     view.appendChild(
       el(
         "div",
@@ -694,13 +1296,45 @@
       view.appendChild(pipeline);
     }
 
+    const kitSummary = brandKitSummary();
+    if (kitSummary && kitSummary.reviewLine) {
+      view.appendChild(
+        el(
+          "section",
+          { class: "card brand-kit-workspace-card" },
+          el("h3", {}, "Show brand kit"),
+          el("p", { class: "brand-kit-line" }, kitSummary.reviewLine),
+          kitSummary.colorSummary ? el("p", { class: "hint" }, `Colors: ${kitSummary.colorSummary}`) : null,
+          activeTemplateId && TM
+            ? el("p", { class: "hint" }, `Saved template: ${(TM.getTemplate(templateStore, activeTemplateId) || {}).name || activeTemplateId}`)
+            : null,
+        ),
+      );
+    } else if (startingFromShowIdentity && activeTemplateId && TM) {
+      const template = TM.getTemplate(templateStore, activeTemplateId);
+      if (template) {
+        view.appendChild(
+          el(
+            "section",
+            { class: "card brand-kit-workspace-card" },
+            el("h3", {}, "Saved show template"),
+            el("p", { class: "brand-kit-line" }, template.name),
+          ),
+        );
+      }
+    }
+
     const editSetup = el("button", { type: "button", class: "ghost" }, "← Edit setup");
     editSetup.addEventListener("click", function () {
       showErrors = false;
       contextApproved = false;
       contextReview = null;
+      transcriptReview = null;
+      transcriptReviewApproved = false;
       publishReviewApproved = false;
       publishReview = null;
+      exportJob = null;
+      publishPackage = null;
       renderSetup();
     });
     view.appendChild(el("div", { class: "actions workspace-actions" }, editSetup));
@@ -716,6 +1350,116 @@
     view.scrollIntoView({ block: "start" });
   }
 
+  // ---- Transcript & caption review (#63) -----------------------------------
+
+  function renderTranscriptReview(summary) {
+    if (!TC) {
+      renderWorkspace(summary);
+      return;
+    }
+    ensureMomentsBoard(summary);
+    if (!transcriptReview) {
+      transcriptReview = TC.createReview(summary, momentsBoard);
+    }
+
+    root.innerHTML = "";
+    setStep("Step 7 of 10 · Transcript & caption review");
+
+    const view = el("div", { class: "transcript-review-step" });
+    view.appendChild(
+      el(
+        "div",
+        { class: "workspace-head" },
+        el("p", { class: "eyebrow" }, "Transcript review"),
+        el("h2", {}, `Review transcript and captions for ${summary.episodeName}`),
+        el("p", { class: "hint" }, "Correct names, brands, topic terms, and caption/title wording before approval."),
+      ),
+    );
+
+    const grid = el("div", { class: "transcript-review-layout" });
+
+    const speakerCard = el("section", { class: "card" }, el("h3", {}, "Speaker corrections"));
+    transcriptReview.speakers.forEach((speaker, index) => {
+      const card = el("div", { class: "context-speaker-card" });
+      card.appendChild(el("h4", {}, `${speaker.role} (${speaker.speakerName})`));
+      const nameInput = el("input", { id: `tr-sp-${index}`, type: "text", value: speaker.speakerNameCorrected || "" });
+      nameInput.addEventListener("input", (e) => {
+        transcriptReview = TC.updateSpeaker(transcriptReview, index, { speakerNameCorrected: e.target.value });
+      });
+      const brandInput = el("input", { id: `tr-sp-brand-${index}`, type: "text", value: speaker.brandCorrected || "" });
+      brandInput.addEventListener("input", (e) => {
+        transcriptReview = TC.updateSpeaker(transcriptReview, index, { brandCorrected: e.target.value });
+      });
+      const topicsInput = el("input", {
+        id: `tr-sp-topics-${index}`,
+        type: "text",
+        value: (speaker.topicsCorrected || speaker.topics || []).join(", "),
+      });
+      topicsInput.addEventListener("input", (e) => {
+        transcriptReview = TC.updateSpeaker(transcriptReview, index, { topicsCorrected: e.target.value });
+      });
+      card.appendChild(field("Corrected speaker name", nameInput, null));
+      card.appendChild(field("Brand spelling", brandInput, null, "How this name should appear in on-screen overlays and titles."));
+      card.appendChild(field("Corrected topics", topicsInput, null, "Comma-separated topic terms to replace across captions and package copy."));
+      grid.appendChild(card);
+      speakerCard.appendChild(card);
+    });
+    const summaryText = TC.summarizeReview(transcriptReview);
+    const summaryCard = el("section", { class: "card" }, el("h3", {}, "Review state"));
+    summaryCard.appendChild(el("p", { class: "publish-review-meta" }, summaryText.reviewLine || "Not approved yet"));
+    grid.appendChild(speakerCard);
+    grid.appendChild(summaryCard);
+
+    const momentCard = el("section", { class: "card" }, el("h3", {}, "Caption and title text"));
+    const momentsList = el("div", { class: "moment-review-list" });
+    (transcriptReview.correctedMoments || []).forEach((entry) => {
+      const row = el("article", { class: "moment-review-row" });
+      row.appendChild(
+        el("p", { class: "moment-review-meta" }, `${entry.momentType || "moment"} · ${entry.time || "0:00"} · ${entry.speakerName || "All speakers"}`),
+      );
+      const textInput = el("textarea", {
+        class: "moment-review-text",
+        rows: "3",
+        value: entry.correctedText || "",
+      });
+      textInput.addEventListener("change", (event) => {
+        transcriptReview = TC.updateMomentText(transcriptReview, entry.id, event.target.value);
+        renderTranscriptReview(summary);
+      });
+      row.appendChild(textInput);
+      momentsList.appendChild(row);
+    });
+    if (!transcriptReview.correctedMoments.length) {
+      momentsList.appendChild(el("p", { class: "hint" }, "No caption/title moments yet."));
+    }
+    momentCard.appendChild(momentsList);
+    grid.appendChild(momentCard);
+
+    const approveButton = el(
+      "button",
+      { type: "button", class: "primary", disabled: transcriptReviewApproved ? true : null },
+      transcriptReviewApproved ? "Transcript review approved" : "Approve transcript corrections →",
+    );
+    approveButton.addEventListener("click", () => {
+      transcriptReview = TC.approveReview(transcriptReview);
+      transcriptReviewApproved = true;
+      applyTranscriptEffects();
+      persistMoments();
+      renderPublishReview(summary);
+    });
+
+    const back = el("button", { type: "button", class: "ghost" }, "← Back to workspace");
+    back.addEventListener("click", () => renderWorkspace(summary));
+    const continueToReview = el("button", { type: "button", class: "ghost" }, "Continue → publish review");
+    continueToReview.addEventListener("click", () => renderPublishReview(summary));
+
+    view.appendChild(grid);
+    view.appendChild(el("div", { class: "actions" }, approveButton, continueToReview, back));
+
+    root.appendChild(view);
+    view.scrollIntoView({ block: "start" });
+  }
+
   // ---- Publish review (#37) -------------------------------------------------
 
   function renderPublishReview(summary) {
@@ -723,9 +1467,13 @@
       renderWorkspace(summary);
       return;
     }
+    if (!transcriptReview || !transcriptReview.approved) {
+      renderTranscriptReview(summary);
+      return;
+    }
     refreshPublishReview(summary);
     root.innerHTML = "";
-    setStep("Step 7 of 8 · Publish review");
+    setStep("Step 8 of 10 · Publish review");
 
     const view = el("div", { class: "publish-review-step" });
     view.appendChild(
@@ -819,9 +1567,9 @@
     const exportButton = el(
       "button",
       { type: "button", class: "ghost", disabled: publishReviewApproved ? null : true },
-      "Continue to export →",
+      "Continue to publish package →",
     );
-    exportButton.addEventListener("click", () => renderExport(summary));
+    exportButton.addEventListener("click", () => renderPublishPackage(summary));
 
     const back = el("button", { type: "button", class: "ghost" }, "← Back to workspace");
     back.addEventListener("click", () => renderWorkspace(summary));
@@ -832,17 +1580,188 @@
     view.scrollIntoView({ block: "start" });
   }
 
-  // ---- Export & publish (#30) -------------------------------------------------
+  // ---- Publish package builder (#60) ----------------------------------------
 
-  function renderExport(summary) {
-    root.innerHTML = "";
-    setStep("Step 8 of 8 · Export & publish");
+  function renderPublishPackage(summary) {
     if (!EXP) {
+      renderWorkspace(summary);
       return;
     }
 
     refreshPublishReview(summary);
     const reviewGate = PR ? PR.validateExportGate(publishReview) : { ok: true };
+    if (!reviewGate.ok) {
+      renderPublishReview(summary);
+      return;
+    }
+
+    if (!publishPackage) {
+      publishPackage = EXP.buildPublishPackage(summary, buildPackageContext(summary));
+    }
+
+    const pkg = EXP.validatePublishPackage(publishPackage);
+
+    root.innerHTML = "";
+    setStep("Step 9 of 10 · Publish package");
+
+    const view = el("div", { class: "publish-package-step" });
+    view.appendChild(
+      el(
+        "div",
+        { class: "workspace-head" },
+        el("p", { class: "eyebrow" }, "Publish package"),
+        el("h2", {}, `Publish package for ${summary.episodeName}`),
+        el("p", { class: "hint" }, "Build metadata, chapters, credits, and thumbnail options before export."),
+      ),
+    );
+
+    const detailsCard = el("section", { class: "card" }, el("h3", {}, "Package metadata"));
+    const titleInput = el("input", { id: "package-title", type: "text", value: publishPackage.title || "" });
+    titleInput.addEventListener("input", (event) => {
+      publishPackage = EXP.updatePublishPackage(publishPackage, "title", event.target.value);
+    });
+    const descriptionInput = el("textarea", {
+      id: "package-description",
+      rows: "4",
+      value: publishPackage.description || "",
+    });
+    descriptionInput.addEventListener("input", (event) => {
+      publishPackage = EXP.updatePublishPackage(publishPackage, "description", event.target.value);
+    });
+    const creditsInput = el("textarea", {
+      id: "package-credits",
+      rows: "6",
+      value: publishPackage.credits || "",
+    });
+    creditsInput.addEventListener("input", (event) => {
+      publishPackage = EXP.updatePublishPackage(publishPackage, "credits", event.target.value);
+    });
+
+    const updateAndRerender = () => {
+      renderPublishPackage(summary);
+    };
+    titleInput.addEventListener("input", updateAndRerender);
+    descriptionInput.addEventListener("input", updateAndRerender);
+    creditsInput.addEventListener("input", updateAndRerender);
+
+    detailsCard.appendChild(field("Package title", titleInput, null));
+    detailsCard.appendChild(field("Description", descriptionInput, null));
+    detailsCard.appendChild(field("Speaker credits", creditsInput, null));
+
+    const chapterCard = el("section", { class: "card" }, el("h3", {}, "Chapter markers"));
+    const chapterList = el("div", { class: "package-chapter-list" });
+    (publishPackage.chapters || []).forEach((chapter, index) => {
+      const timeInput = el("input", { type: "text", value: chapter.time || "0:00" });
+      const title = el("input", { type: "text", value: chapter.title || "" });
+      timeInput.addEventListener("input", (event) => {
+        publishPackage = EXP.updatePublishPackage(publishPackage, "chapter-time", {
+          chapterId: String(index),
+          time: event.target.value,
+        });
+        renderPublishPackage(summary);
+      });
+      title.addEventListener("input", (event) => {
+        publishPackage = EXP.updatePublishPackage(publishPackage, "chapter-title", {
+          chapterId: String(index),
+          title: event.target.value,
+        });
+        renderPublishPackage(summary);
+      });
+      chapterList.appendChild(el("div", { class: "card" }, field(`Chapter ${index + 1}`, el("input", { type: "hidden", value: String(index + 1) }), null), field("Time", timeInput, null), field("Title", title, null)));
+    });
+    chapterCard.appendChild(chapterList);
+
+    const thumbnailCard = el("section", { class: "card" }, el("h3", {}, "Thumbnail options"));
+    const thumbGrid = el("div", { class: "publish-thumbnail-grid" });
+    (publishPackage.thumbnails || []).forEach((item) => {
+      const selected = publishPackage.selectedThumbnailId === item.id;
+      const card = el(
+        "button",
+        {
+          type: "button",
+          class: `export-option-card${selected ? " selected" : ""}`,
+          "aria-pressed": selected ? "true" : "false",
+        },
+        el("span", { class: "export-option-name" }, item.label),
+        el("span", { class: "export-option-tagline" }, item.summary),
+      );
+      card.addEventListener("click", () => {
+        publishPackage = EXP.updatePublishPackage(publishPackage, "selectedThumbnailId", item.id);
+        renderPublishPackage(summary);
+      });
+      thumbGrid.appendChild(card);
+    });
+    thumbnailCard.appendChild(thumbGrid);
+
+    const statusLine = pkg.ok ? `Publish package complete: ${publishPackage.chapters ? publishPackage.chapters.length : 0} chapters.` : pkg.error;
+    const statusCard = el(
+      "section",
+      { class: "card publish-package-status" },
+      el("h3", {}, "Package status"),
+      el("p", { class: pkg.ok ? "export-ready" : "field-error" }, statusLine),
+    );
+
+    const actions = el("div", { class: "actions" });
+    const proceed = el("button", { type: "button", class: "primary", disabled: pkg.ok ? null : true }, "Continue to export →");
+    proceed.addEventListener("click", () => {
+      renderExport(summary);
+    });
+    const back = el("button", { type: "button", class: "ghost" }, "← Back to publish review");
+    back.addEventListener("click", () => renderPublishReview(summary));
+
+    const layout = el("div", { class: "package-layout" }, detailsCard, chapterCard, thumbnailCard, statusCard);
+    view.appendChild(layout);
+    actions.appendChild(proceed);
+    actions.appendChild(back);
+    view.appendChild(actions);
+
+    root.appendChild(view);
+    view.scrollIntoView({ block: "start" });
+  }
+
+  // ---- Export & publish (#30) -------------------------------------------------
+
+  function renderExport(summary) {
+    root.innerHTML = "";
+    setStep("Step 10 of 10 · Export & publish");
+    if (!EXP) {
+      return;
+    }
+
+    const packageCheck = EXP.validatePublishPackage(publishPackage || {});
+    if (!packageCheck.ok) {
+      const blocked = el(
+        "section",
+        { class: "card export-blocked" },
+        el("h3", {}, "Publish package required"),
+        el("p", { class: "field-error" }, packageCheck.error),
+      );
+      const toPackage = el("button", { type: "button", class: "primary" }, "Open publish package →");
+      toPackage.addEventListener("click", () => renderPublishPackage(summary));
+      const back = el("button", { type: "button", class: "ghost" }, "← Back to workspace");
+      back.addEventListener("click", () => renderWorkspace(summary));
+      const actions = el("div", { class: "actions" }, toPackage, back);
+
+      const reviewView = el("div", { class: "export-step" });
+      reviewView.appendChild(
+        el(
+          "div",
+          { class: "workspace-head" },
+          el("p", { class: "eyebrow" }, "Export & publish"),
+          el("h2", {}, `Publish ${summary.episodeName}`),
+          el("p", { class: "hint" }, "Build publish package details before exporting."),
+        ),
+      );
+      reviewView.appendChild(blocked);
+      reviewView.appendChild(actions);
+      root.appendChild(reviewView);
+      reviewView.scrollIntoView({ block: "start" });
+      return;
+    }
+
+    refreshPublishReview(summary);
+    const reviewGate = PR ? PR.validateExportGate(publishReview) : { ok: true };
+    ensurePublishPackage(summary);
     const ctx = buildExportContext(summary);
     const readiness = EXP.validateReadiness(ctx);
     if (!exportJob) {
@@ -1001,6 +1920,9 @@
     view.appendChild(grid);
 
     const actions = el("div", { class: "actions" });
+    const packageButton = el("button", { type: "button", class: "ghost" }, publishPackage ? "Edit publish package" : "Open publish package →");
+    packageButton.addEventListener("click", () => renderPublishPackage(summary));
+    actions.appendChild(packageButton);
     if (exportJob.status !== "ready") {
       const startButton = el("button", { type: "button", class: "primary" }, "Start export →");
       startButton.addEventListener("click", () => {
@@ -1796,12 +2718,25 @@
     const pacing = STY.getPacing(selection && selection.pacing);
     const frames = STY.buildPreviewFrames(summary.speakers, selection, summary.speakerCount);
     const layoutId = STY.resolveLayout(selection, summary.speakerCount);
+    const kit = getActiveBrandKit();
+    const theme = BK && kit ? BK.getPreviewTheme(preset, kit) : {
+      background: preset.background,
+      textColor: preset.textColor,
+      accent: preset.accent,
+      captionStyle: preset.captionStyle,
+      typeStyleLabel: "",
+      logoLabel: "",
+    };
 
     const stage = el("div", {
       class: `preview-stage stage-${layoutId} pacing-${pacing.id}${compact ? " compact" : ""}`,
     });
-    stage.style.background = preset.background;
-    stage.style.color = preset.textColor;
+    stage.style.background = theme.background;
+    stage.style.color = theme.textColor;
+
+    if (theme.logoLabel) {
+      stage.appendChild(el("span", { class: "preview-brand-logo" }, theme.logoLabel));
+    }
 
     const frameWrap = el("div", { class: "preview-frames" });
     frames.forEach((frame) => {
@@ -1811,28 +2746,31 @@
         el("span", { class: "preview-role" }, frame.role),
         el("span", { class: "preview-name" }, frame.name),
       );
-      frameEl.style.borderColor = preset.accent;
+      frameEl.style.borderColor = theme.accent;
       if (frame.active) {
-        frameEl.style.boxShadow = `0 0 0 2px ${preset.accent}`;
+        frameEl.style.boxShadow = `0 0 0 2px ${theme.accent}`;
       }
       frameWrap.appendChild(frameEl);
     });
     stage.appendChild(frameWrap);
 
-    // Sample caption strip so the caption treatment is visible in the preview.
     const caption = el(
       "div",
       { class: "preview-caption" },
       el("span", { class: "preview-caption-text" }, "Sample caption — this is how on-screen text will look."),
     );
-    caption.style.background = preset.accent;
+    caption.style.background = theme.accent;
     stage.appendChild(caption);
 
     if (!compact) {
+      const footParts = [`${pacing.label} pacing`, theme.captionStyle, STY.getLayout(layoutId).label];
+      if (theme.typeStyleLabel) {
+        footParts.unshift(theme.typeStyleLabel);
+      }
       const foot = el(
         "p",
         { class: "preview-foot" },
-        `${pacing.label} pacing · ${preset.captionStyle} · ${STY.getLayout(layoutId).label}`,
+        footParts.join(" · "),
       );
       const container = el("div", {}, stage, foot);
       return container;
@@ -1848,6 +2786,10 @@
     }
 
     const view = el("div", { class: "style-step" });
+    const identityBanner = renderShowIdentityBanner();
+    if (identityBanner) {
+      view.appendChild(identityBanner);
+    }
     view.appendChild(
       el(
         "div",
@@ -1949,8 +2891,13 @@
     const applyButton = el("button", { type: "button", class: "primary" }, "Apply style & continue →");
     applyButton.addEventListener("click", () => {
       appliedStyle = STY.summarizeStyle(styleSelection, summary.speakerCount);
+      if (getActiveBrandKit() && BK) {
+        appliedStyle = BK.applyToStyleSummary(appliedStyle, getActiveBrandKit());
+      }
       if (!activeTemplateId) {
         canvasDoc = null;
+      } else if (canvasDoc && BK && getActiveBrandKit()) {
+        canvasDoc = BK.applyToCanvas(canvasDoc, getActiveBrandKit());
       }
       renderWorkspace(summary);
     });
@@ -1966,5 +2913,9 @@
     return el("div", { class: "stat" }, el("span", { class: "stat-value" }, value), el("span", { class: "stat-label" }, label));
   }
 
-  renderSetup();
+  // Initialize show library from localStorage, then show the library dashboard first.
+  if (LIB) {
+    showLibrary = LIB.deserializeLibrary(safeLoadShowLibrary());
+  }
+  renderShowLibrary();
 }());
